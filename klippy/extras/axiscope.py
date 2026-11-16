@@ -46,6 +46,26 @@ class Axiscope:
 
         self.pin              = config.get('pin'             , None)
         self.config_file_path = config.get('config_file_path', None)
+
+        # Optional LED PWM pin (e.g. Ember Prototype V2 camera LED)
+        self.led_pwm_pin = config.get('led_pwm_pin', None)
+        if self.led_pwm_pin is not None:
+            from . import output_pin
+            ppins = self.printer.lookup_object('pins')
+            self.led_mcu_pin = ppins.setup_pin('pwm', self.led_pwm_pin)
+            max_duration = self.led_mcu_pin.get_mcu().max_nominal_duration()
+            led_pwm_cycle_time = config.getfloat('led_pwm_cycle_time', 0.010,
+                                                  above=0., maxval=max_duration)
+            self.led_mcu_pin.setup_cycle_time(led_pwm_cycle_time)
+            self.led_mcu_pin.setup_max_duration(0.)
+            self.led_value = config.getfloat('led_pwm_initial_value', 0.,
+                                              minval=0., maxval=1.)
+            self.led_mcu_pin.setup_start_value(self.led_value, 0.)
+            self.led_gcrq = output_pin.GCodeRequestQueue(
+                config, self.led_mcu_pin.get_mcu(), self._set_led_pin)
+        else:
+            self.led_mcu_pin = None
+            self.led_value = 0.
         
         # Load gcode_macro module for template support
         self.gcode_macro = self.printer.load_object(config, 'gcode_macro')
@@ -102,6 +122,7 @@ class Axiscope:
                      'AXISCOPE_QUERY_PROBE', 'AXISCOPE_SAVE_CAMERA_POSITION',
                      'AXISCOPE_ADJUST_CAMERA'):
             self.gcode.register_command(name, getattr(self, 'cmd_' + name))
+        self.gcode.register_command('AXISCOPE_SET_LED', self.cmd_AXISCOPE_SET_LED, desc=self.cmd_AXISCOPE_SET_LED_help)
 
     def handle_connect(self):
         if self.config_file_path is not None:
@@ -141,7 +162,15 @@ class Axiscope:
             'confirmation_blocked': self._verification_error(),
             'camera_adjustment': True,
             'native_config_save': True,
+            'has_led':         self.led_mcu_pin is not None,
+            'led_value':       self.led_value,
         }
+
+    def _set_led_pin(self, print_time, value):
+        if value == self.led_value:
+            return "discard", 0.
+        self.led_value = value
+        self.led_mcu_pin.set_pwm(print_time, value)
         
     def run_gcode(self, name, template, extra_context):
         """Run gcode with template expansion and context"""
@@ -889,6 +918,21 @@ class Axiscope:
         else:
             gcmd.respond_info("No axes specified. Use X=, Y=, Z=, and/or CURRENT=1 parameters.")
 
+    cmd_AXISCOPE_SET_LED_help = "Set the Ember camera LED PWM brightness (0.0-1.0)"
+
+    def cmd_AXISCOPE_SET_LED(self, gcmd):
+        """
+        Set the brightness of the optional Ember Prototype V2 camera LED.
+
+        Usage
+        -----
+        AXISCOPE_SET_LED VALUE=<0.0-1.0>
+        """
+        if self.led_mcu_pin is None:
+            raise gcmd.error("Axiscope has no led_pwm_pin configured.")
+
+        value = gcmd.get_float('VALUE', minval=0., maxval=1.)
+        self.led_gcrq.queue_gcode_request(value)
 
 def atomic_replace_text(path, content):
     # Real paths preserve existing symlinks to custom config locations.

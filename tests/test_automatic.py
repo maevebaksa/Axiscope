@@ -133,12 +133,39 @@ class Tests(unittest.TestCase):
         a.camera_position = [100., 110., 10.]; a.xy_results = {}; a.xy_state = 'idle'
         a.confirmed_tools = []; a.check_tool = None; a.xy_include_z = False; a.xy_save = True
         a.probe_results = {}; a.has_cfg_data = False
+        a.led_mcu_pin = None; a.led_value = 0.
         a.cmd_AXISCOPE_START_GCODE = lambda cmd: None
         a.cmd_AXISCOPE_FINISH_GCODE = lambda cmd: None
         a.cmd_AXISCOPE_BEFORE_PICKUP_GCODE = lambda cmd: None
         a.cmd_AXISCOPE_AFTER_PICKUP_GCODE = lambda cmd: None
     def tearDown(self): self.tmp.cleanup()
     def calibrate(self, **args): self.a.cmd_CALIBRATE_ALL_XY_OFFSETS(Command(**args))
+    def test_led_status_preserves_calibration_status(self):
+        self.calibrate()
+        status = self.a.get_status(0.)
+        self.assertFalse(status['has_led'])
+        self.assertEqual(status['led_value'], 0.)
+        self.assertEqual(status['xy_state'], 'awaiting_confirmation')
+        self.assertTrue(status['automatic_xy'])
+
+    def test_led_command_without_pin_reports_configuration_error(self):
+        with self.assertRaisesRegex(RuntimeError, 'no led_pwm_pin configured'):
+            self.a.cmd_AXISCOPE_SET_LED(Command(VALUE=0.5))
+
+    def test_led_command_queues_pwm_and_discards_unchanged_value(self):
+        writes = []; queued = []
+        self.a.led_mcu_pin = types.SimpleNamespace(set_pwm=lambda t, v: writes.append((t, v)))
+        self.a.led_gcrq = types.SimpleNamespace(queue_gcode_request=queued.append)
+        self.a.cmd_AXISCOPE_SET_LED(Command(VALUE=0.5))
+        self.assertEqual(queued, [0.5])
+        self.a._set_led_pin(1., queued[0])
+        self.assertEqual(writes, [(1., 0.5)])
+        self.assertEqual(self.a._set_led_pin(2., 0.5), ('discard', 0.))
+        self.assertEqual(writes, [(1., 0.5)])
+        status = self.a.get_status(2.)
+        self.assertTrue(status['has_led'])
+        self.assertEqual(status['led_value'], 0.5)
+
     def test_full_measure_check_save(self):
         self.calibrate()
         self.assertEqual(self.a.xy_state, 'awaiting_confirmation')
