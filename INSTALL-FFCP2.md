@@ -19,7 +19,13 @@ cd ~/axiscope-ffcp2 && git pull --ff-only &&
 python3 install-ffcp2.py && sudo systemctl restart klipper
 ```
 
-Use **/axiscope-idex.html** on your local Mainsail host. The page uses Moonraker through the same origin and requires an authorized client on your network. If a Mainsail update removes the page, rerun the installer to restore the link. Leave the checkout in place. Use this page instead of the toolchanger calibration tab. The original toolchanger installation remains independent.
+### Mainsail Tool calibration
+
+With [Filament Sync 2.0.5 or newer](https://github.com/maevebaksa/Klipper-Filament-Sync#axiscope-calibration-through-octoeverywhere), open **Tool calibration** in the regular Mainsail sidebar. If you already installed this FFCP2 backend, you only need to update the Mainsail frontend. Hard-refresh the browser after the update. Mainsail selects the FFCP2 workflow for `[axiscope_idex]` and the SexBall workflow for `[axiscope]`. Only one backend should be configured per printer.
+
+Add your CXC as an enabled camera under **Settings → Webcams** and select it before recording clearance. Use the same Mainsail address through OctoEverywhere and a relative camera stream URL. The controls and commands use the existing Moonraker connection. Keep the Axiscope checkout in place for Klipper.
+
+The standalone **/axiscope-idex.html** page remains a local fallback for older frontends. Rerun the installer if a Mainsail update removed that link. Use only one calibration interface during a session.
 
 ## Camera and wiring
 
@@ -33,7 +39,7 @@ Keep the CXC connected over USB for power and video. Power down before changing 
 
 Leave Pi power pins disconnected. The [Ember CXC V2](https://www.emberprototypes.com/products/cxc) provides its own pull-ups. See [Klipper multi-MCU probing](https://www.klipper3d.org/Multi_MCU_Homing.html) for communication and overtravel considerations.
 
-The page defaults to the second MJPEG camera at /webcam2/?action=stream. Select the correct camera before starting. If Crowsnest already streams the CXC, skip setup. Otherwise run `ls -l /dev/v4l/by-id/` and identify the CXC video-index0 path. For the original FFCP2 setup with the Pi camera on port 8080 and 8081 unused, add this section once to ~/printer_data/config/crowsnest.conf using the actual USB device and a supported video mode.
+The standalone fallback defaults to the second MJPEG camera at /webcam2/?action=stream. Select the correct camera before starting. If Crowsnest already streams the CXC, skip setup. Otherwise run `ls -l /dev/v4l/by-id/` and identify the CXC video-index0 path. For the original FFCP2 setup with the Pi camera on port 8080 and 8081 unused, add this section once to ~/printer_data/config/crowsnest.conf using the actual USB device and a supported video mode.
 
 ```ini
 [cam CXC]
