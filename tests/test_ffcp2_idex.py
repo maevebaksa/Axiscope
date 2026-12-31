@@ -110,6 +110,17 @@ class TestFFCP2(TestCase):
             self.assertEqual(call.args[1][2], 39.2)
             self.assertEqual(call.args[2], .4)
 
+    def test_status_during_mcu_reconnect(self):
+        a = axis.load_config(self.config)
+        self.assertEqual(a.get_status(0)['tool'], -1)
+        self.assertEqual(a.get_status(0)['current'], [None, None, None])
+        a.identify()
+        self.assertEqual(a.get_status(1)['tool'], -1)
+        self.head.get_status.assert_not_called()
+        a.connect()
+        self.assertEqual(a.get_status(2)['tool'], 0)
+        self.assertEqual(a.get_status(2)['current'], [.1, .1, .1])
+
     def test_relative_sign_and_save(self):
         self.review()
         self.cfg.set.assert_not_called()

@@ -36,6 +36,7 @@ class AxiscopeIDEX:
         self.saved = [config.getfloat('left_' + a, None) for a in 'xyz']
         if any(v is not None for v in self.saved) and not self.valid(self.saved):
             raise config.error('Invalid saved FFCP2 offsets')
+        self.connected = False
         self.clear()
         self.printer.register_event_handler('klippy:mcu_identify', self.identify)
         self.printer.register_event_handler('klippy:connect', self.connect)
@@ -102,6 +103,7 @@ class AxiscopeIDEX:
             raise self.printer.config_error('Expected FFCP2 left_nozzle_adjust variables')
         if self.saved[0] is not None:
             self.macro.variables = dict(self.macro.variables, **dict(zip(keys, self.saved)))
+        self.connected = True
 
     def clear(self, *args):
         self.phase = 'idle'
@@ -124,7 +126,9 @@ class AxiscopeIDEX:
         return -1
 
     def get_status(self, eventtime):
-        return dict(phase=self.phase, tool=self.tool(eventtime),
+        # Moonraker can subscribe before klippy:connect during MCU restarts.
+        # Keep motion controls unavailable until the carriages and macro exist.
+        return dict(phase=self.phase, tool=self.tool(eventtime) if self.connected else -1,
                     stations=self.stations, automatic=self.automatic,
                     approach_speed=self.approach_speed, slow_distance=self.slow_distance,
                     level_points=self.level_points,
@@ -132,7 +136,7 @@ class AxiscopeIDEX:
                     camera=list(self.xy), contacts=list(self.contacts),
                     result=self.result, max_travel=self.depth,
                     current=[self.macro.variables['left_nozzle_adjust_' + a]
-                             for a in 'xyz'])
+                             for a in 'xyz'] if self.connected else list(self.saved))
 
     def pressed(self):
         self.last = bool(self.switch.query_endstop(self.head.get_last_move_time()))
