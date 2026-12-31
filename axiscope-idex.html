@@ -57,7 +57,7 @@ table{width:100%;text-align:right;font-size:14px}td:first-child,th:first-child{t
 <div class="row" style="margin-bottom:10px"><button id="raise" data-cmd="AXISCOPE_IDEX ACTION=RAISE">Raise to clearance</button></div>
 <div class="row"><button data-tool="0">T0 · Right</button><button data-tool="1">T1 · Left</button></div>
 <details><summary>Travel and switch precautions</summary>
-<p>Jog buttons are ordinary moves. They do not stop on contact. Only the probe button uses the CXC endstop. Watch both nozzles and raise Z to clearance before travel or parking.</p>
+<p>Jog buttons are ordinary moves. They do not stop on contact. Only Z probing uses the CXC endstop. Watch both nozzles and raise Z to clearance before travel or parking.</p>
 <p>Keep the CXC fixed. Use the same camera and raw Z for both XY captures. Keep a hand near the printer stop. Remove the CXC before homing again.</p></details>
 </section>
 </div>
@@ -101,7 +101,16 @@ function render(){
  $('data').textContent=a.camera.map((v,i)=>'T'+i+' camera  '+xyz(v)+(a.contacts[i]?'\nT'+i+' contact '+xyz(a.contacts[i]):'')).join('\n')
  let title,guide,label
  nextCmd='';question=''
- if(stage==='idle'){
+ if(stage==='idle'&&a.stations){
+  const st=a.stations
+  title='Use configured positions'
+  guide='Camera '+xyz(st.camera)+' · Switch (open) '+xyz(st.switch)+' · Safe Z '+fmt(st.safe_z)+
+   (st.auto_save?' · Auto-save and restart after both probes.':' · Review before saving.')+
+   ' Raise T0 to clearance before mounting the CXC.'
+  label='Start switch test'
+  if(t===0&&p[2]>=st.safe_z)nextCmd='BEGIN CLEAR=1 AUTO=1'
+  question='Both paths and camera height checked, CXC secured and both nozzles clear at safe Z?'
+ }else if(stage==='idle'){
   title='1 / 7   Set clearance'
   guide='Home XYZ with the CXC removed. Select T0 and raise Z in Mainsail. Secure the CXC only when both nozzles clear it across the entire bed.'
   label='Record current Z as clearance'
@@ -111,6 +120,21 @@ function render(){
   title='2 / 7   Test switch'
   guide=['Leave the switch released and read it.','Hold the CXC switch down by hand while reading it.','Release the switch and read it again.'][a.test]
   label='Read switch · '+(a.test+1)+'/3';nextCmd='CXC_STATUS'
+ }else if(stage==='ready'&&a.automatic){
+  title='Switch test passed'
+  guide='Keep hands clear. Verify the camera location and clearance.'
+  label='Move T0 to camera'
+  if(t===0&&atHeight)nextCmd='CAMERA'
+  question='Move T0 to the camera and descend to configured focus height?'
+ }else if(a.automatic&&stage!=='review'){
+  const expected=stage==='xy0'?0:stage==='xy1'?1:null
+  title=expected===null?'Probing both nozzles':'Center T'+expected+' on crosshair'
+  guide='Fine XY jogs only. Keep hands clear during travel. After raising Z, discard and restart.'
+  label=expected===null?'Working…':expected?'Capture T1 and probe both':'Capture T0 and move T1'
+  if(t===expected&&!atHeight)nextCmd='ALIGN T='+t
+  question=t===0?'Capture T0, park it and move T1 to camera?':
+   'Capture T1, probe both nozzles twice and return to T0? '+
+   (a.stations.auto_save?'Valid offsets will save automatically and restart Klipper.':'Review offsets before saving.')
  }else if(stage==='review'){
   title='7 / 7   Review offsets'
   guide='Raise to clearance and select T0. Verify the proposed T1 corrections. Saving restarts Klipper. Remove the CXC before homing.'
@@ -129,8 +153,9 @@ function render(){
  }
  $('phase').textContent=title;$('guide').textContent=guide;$('next').textContent=busy?'Working…':label
  $('next').disabled=!live||!nextCmd
- document.querySelectorAll('[data-tool]').forEach(b=>b.disabled=!live||stage==='idle'||!atHeight||Number(b.dataset.tool)===t)
- document.querySelectorAll('#steps button').forEach(b=>b.disabled=!live||stage==='idle')
+ document.querySelectorAll('[data-tool]').forEach(b=>b.disabled=!live||a.automatic||stage==='idle'||!atHeight||Number(b.dataset.tool)===t)
+ document.querySelectorAll('#steps button').forEach(b=>b.disabled=!live||stage==='idle'||
+  (!!a.automatic&&(stage!=='xy'+t||atHeight||b.textContent.startsWith('Z'))))
 }
 async function api(path,body){
  const r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'})

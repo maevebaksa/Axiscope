@@ -16,6 +16,7 @@ class AxiscopeIDEX:
         self.speed = config.getfloat('speed', 0.4, above=0., maxval=1.)
         if not all(math.isfinite(v) for v in (self.speed, self.depth)):
             raise config.error('CXC speed and travel must be finite')
+        self.stations = self.read_stations(config)
         self.saved = [config.getfloat('left_' + a, None) for a in 'xyz']
         if any(v is not None for v in self.saved) and not self.valid(self.saved):
             raise config.error('Invalid saved FFCP2 offsets')
@@ -26,7 +27,7 @@ class AxiscopeIDEX:
                       'virtual_sdcard:reset_file'):
             self.printer.register_event_handler(event, self.clear)
         self.gcode.register_command('AXISCOPE_IDEX', self.command,
-                                    desc='FFCP2 manual camera + CXC Z calibration')
+                                    desc='FFCP2 camera + CXC Z calibration')
         self.gcode.register_command('CXC_STATUS', self.query,
                                     desc='Read the CXC V2 Z switch')
 
@@ -34,6 +35,34 @@ class AxiscopeIDEX:
     def valid(values):
         return all(v is not None and math.isfinite(v) and abs(v) <= limit
                    for v, limit in zip(values, (5., 5., 1.)))
+
+    def read_stations(self, config):
+        names = 'camera_x camera_y camera_z switch_x switch_y switch_z safe_z'
+        coords = [config.getfloat(k, None) for k in names.split()]
+        save = config.getboolean('auto_save', False)
+        if all(v is None for v in coords) and not save:
+            return None
+        if any(v is None or not math.isfinite(v) for v in coords):
+            raise config.error('Set all finite CXC coordinates: ' + names)
+        cx, cy, cz, sx, sy, sz, safe = coords
+        if min(cz, sz - self.depth) <= 0 or safe < max(cz, sz) + 1.:
+            raise config.error('Keep camera and probe above Z0 and safe_z at '
+                               'least 1 mm above camera_z and switch_z')
+        if math.hypot(sx-cx, sy-cy) < 1.:
+            raise config.error('The camera and CXC switch need distinct positions')
+        # FFCP2 parks T0 at the right endstop and T1 at the left.
+        right = config.getsection('stepper_x')
+        left = config.getsection('dual_carriage')
+        distance = left.getfloat('safe_distance', 0.)
+        if left.get('axis') != 'x' or not math.isfinite(distance) or distance <= 0:
+            raise config.error('Expected FFCP2 X dual carriage with safe_distance')
+        self.xmin = max(right.getfloat('position_min', 0.),
+                        left.getfloat('position_min', 0.),
+                        left.getfloat('position_endstop') + distance)
+        self.xmax = min(right.getfloat('position_max'), left.getfloat('position_max'),
+                        right.getfloat('position_endstop') - distance)
+        return dict(camera=coords[:3], switch=coords[3:6], safe_z=safe,
+                    auto_save=save)
 
     def identify(self):
         self.head = self.lookup('toolhead')
@@ -57,6 +86,7 @@ class AxiscopeIDEX:
 
     def clear(self, *args):
         self.phase = 'idle'
+        self.automatic = False
         self.safe = None
         self.test = 0
         self.last = None
@@ -76,6 +106,7 @@ class AxiscopeIDEX:
 
     def get_status(self, eventtime):
         return dict(phase=self.phase, tool=self.tool(eventtime),
+                    stations=self.stations, automatic=self.automatic,
                     clearance=self.safe, test=self.test, pressed=self.last,
                     camera=list(self.xy), contacts=list(self.contacts),
                     result=self.result, max_travel=self.depth,
@@ -92,7 +123,7 @@ class AxiscopeIDEX:
             if pressed == (False, True, False)[self.test]:
                 self.test += 1
             if self.test == 3:
-                self.phase = 'xy0'
+                self.phase = 'ready' if self.automatic else 'xy0'
         gcmd.respond_info('CXC %s | %s' % ('TRIGGERED' if pressed else 'open',
                                            self.phase))
 
@@ -119,7 +150,9 @@ class AxiscopeIDEX:
         # Return to the same start Z between taps. Never change XY or switch
         # carriage here. Use trigger coordinates, not multi-MCU halt position.
         target = self.head.get_position()
-        target[2] -= self.depth
+        # Automatic first tap starts at clearance with the switch armed
+        # throughout descent. Only a hit in the measured window is accepted.
+        target[2] = p[2] - self.depth
         if target[2] < self.head.get_status(self.clock())['axis_minimum'][2]:
             raise gcmd.error('Probe travel would exceed the Z limit')
         if self.contacts:
@@ -134,12 +167,12 @@ class AxiscopeIDEX:
                     raise gcmd.error('CXC already triggered. Check clearance and wiring')
                 hit = self.lookup('homing').probing_move(self.switch, list(target),
                                                         self.speed)
+                if not target[2] <= hit[2] < p[2]:
+                    raise gcmd.error('Unexpected Z trigger position. Inspect CXC height')
                 self.head.manual_move([None, None, p[2]], 2.)
                 self.head.wait_moves()
                 if self.pressed():
                     raise gcmd.error('CXC did not release')
-                if not target[2] <= hit[2] < p[2]:
-                    raise gcmd.error('Unexpected Z trigger position')
                 readings.append(hit[2])
             if abs(readings[1] - readings[0]) > 0.03:
                 raise gcmd.error('CXC readings differ by more than 0.03 mm')
@@ -147,6 +180,113 @@ class AxiscopeIDEX:
             self.clear()
             raise
         self.contacts.append(p[:2] + [sum(readings) / 2.])
+
+    def check_targets(self, gcmd, positions):
+        status = self.head.get_status(self.clock())
+        lo, hi = status['axis_minimum'], status['axis_maximum']
+        for x, y, z in positions:
+            if not (self.xmin <= x <= self.xmax and lo[0] <= x <= hi[0]
+                    and lo[1] <= y <= hi[1] and lo[2] <= z <= hi[2]):
+                raise gcmd.error('CXC point outside shared FFCP2 travel: %s'
+                                 % ([x, y, z],))
+        if (self.stations['safe_z'] > hi[2] or
+                self.stations['switch'][2] - self.depth < lo[2]):
+            raise gcmd.error('CXC clearance or probe depth outside Z travel')
+
+    def check_auto(self, gcmd):
+        if self.macro.variables.get('wipe_on_activate'):
+            raise gcmd.error('Disable wipe_on_activate before calibration')
+        if self.stations['auto_save']:
+            self.check_pending(gcmd)
+
+    def travel(self, gcmd, dest, point=None):
+        # Klipper manual_move uses raw coordinates (independent of G92 and
+        # SET_GCODE_OFFSET). Let the FFCP2 macros park and swap carriages.
+        t, p = self.guard(gcmd)
+        self.check_auto(gcmd)
+        if point is not None:
+            self.check_targets(gcmd, [point])
+        if p[2] < self.safe:
+            self.head.manual_move([None, None, self.safe], 4.)
+        self.at_clearance(gcmd, t)
+        if t != dest:
+            self.gcode.run_script_from_command('T%d' % dest)
+            self.at_clearance(gcmd, dest)
+        if point is not None:
+            self.head.manual_move([point[0], point[1], None], 25.)
+            self.at_clearance(gcmd, dest)
+            actual = self.head.get_position()
+            if any(abs(actual[i]-point[i]) > .001 for i in (0, 1)):
+                raise gcmd.error('Did not reach CXC station')
+
+    def at_clearance(self, gcmd, expected):
+        t, p = self.guard(gcmd)
+        if (not self.automatic or t != expected or p[2] < self.safe - .001
+                or self.pressed()):
+            raise gcmd.error('Check carriage, clearance and CXC switch')
+
+    def move_camera(self, gcmd, t):
+        point = list(self.stations['camera'])
+        if t:
+            for i, a in enumerate('xy'):
+                point[i] = self.xy[0][i] + self.macro.variables['left_nozzle_adjust_' + a]
+        self.travel(gcmd, t, point)
+        self.head.manual_move([None, None, point[2]], 2.)
+        self.head.wait_moves()
+        self.phase = 'xy%d' % t
+
+    def align(self, gcmd, t, p):
+        camera = self.stations['camera']
+        origin = self.xy[0] if t else camera
+        if (abs(p[2] - camera[2]) > .001 or self.pressed() or
+                any(abs(p[i] - origin[i]) > (5. if t else .6) for i in (0, 1))):
+            raise gcmd.error('Check camera coordinates, nozzle alignment and height')
+        self.check_targets(gcmd, [p])
+        self.xy.append(p)
+        if not t:
+            self.move_camera(gcmd, 1)
+            return
+        # Both camera measurements must be complete before either Z tap.
+        # Shift the T1 target by the NEW measured delta exactly once.
+        right = self.stations['switch']
+        left = list(right)
+        for i in (0, 1):
+            left[i] += self.xy[1][i] - self.xy[0][i]
+        self.check_targets(gcmd, [right, left])
+        for tool, point in enumerate((right, left)):
+            self.phase = 'z%d' % tool
+            self.travel(gcmd, tool, point)
+            self.probe(gcmd, point)
+        self.travel(gcmd, 0)
+        self.finish(gcmd)
+        if self.stations['auto_save']:
+            self.save(gcmd)
+
+    def finish(self, gcmd):
+        delta = [self.xy[1][i]-self.xy[0][i] for i in (0, 1)]
+        delta.append(self.contacts[1][2]-self.contacts[0][2])
+        if not self.valid(delta):
+            self.clear()
+            raise gcmd.error('Offsets exceed XY +/-5 or Z +/-1 mm')
+        self.result = [round(v, 5) for v in delta]
+        self.phase = 'review'
+        gcmd.respond_info('Proposed T1 offsets XYZ (mm): %s' % self.result)
+
+    def check_pending(self, gcmd):
+        cfg = self.lookup('configfile')
+        if cfg.get_status(self.clock())['save_config_pending']:
+            raise gcmd.error('Other SAVE_CONFIG changes pending. Resolve them first')
+        return cfg
+
+    def save(self, gcmd):
+        t, p = self.guard(gcmd)
+        if (self.phase != 'review' or t or p[2] < self.safe - .001
+                or self.pressed() or not self.result or not self.valid(self.result)):
+            raise gcmd.error('Raise to clearance and select T0 before saving')
+        cfg = self.check_pending(gcmd)
+        for a, value in zip('xyz', self.result):
+            cfg.set('axiscope_idex', 'left_' + a, '%.5f' % value)
+        self.gcode.run_script_from_command('SAVE_CONFIG')
 
     def command(self, gcmd):
         action = gcmd.get('ACTION', 'STATUS').upper()
@@ -157,14 +297,43 @@ class AxiscopeIDEX:
             gcmd.respond_info(str(self.get_status(self.clock())))
             return
         t, p = self.guard(gcmd)
+        if action == 'POSITION':
+            gcmd.respond_info('Raw T%d XYZ (mm): %.4f %.4f %.4f' % ((t,) + tuple(p)))
+            return
         if action == 'BEGIN':
             if t or gcmd.get_int('CLEAR', 0) != 1 or p[2] <= 0:
                 raise gcmd.error('Select T0 and confirm both nozzles clear the CXC with CLEAR=1')
             self.clear()
+            auto = gcmd.get_int('AUTO', 0, minval=0, maxval=1)
+            if auto:
+                if not self.stations:
+                    raise gcmd.error('Configure camera, switch and safe_z in cxc.cfg')
+                if p[2] < self.stations['safe_z']:
+                    raise gcmd.error('Raise Z to at least safe_z before starting')
+                self.check_targets(gcmd, [self.stations['camera'], self.stations['switch']])
+                self.check_auto(gcmd)
+                self.automatic = True
             self.phase = 'test'
-            self.safe = p[2]
+            self.safe = self.stations['safe_z'] if auto else p[2]
         elif self.safe is None:
             raise gcmd.error('Start a new calibration')
+        elif self.automatic and action in ('CAMERA', 'ALIGN'):
+            if action == 'CAMERA':
+                if self.phase != 'ready' or t != 0 or p[2] < self.safe:
+                    raise gcmd.error('Finish the switch test with T0 at clearance')
+            elif self.phase != 'xy%d' % t or gcmd.get_int('T', -1) != t:
+                raise gcmd.error('Wrong nozzle or stale capture')
+            try:
+                self.check_auto(gcmd)
+                if action == 'CAMERA':
+                    self.move_camera(gcmd, 0)
+                else:
+                    self.align(gcmd, t, p)
+            except Exception:
+                self.clear()
+                raise
+        elif self.automatic and action not in ('RAISE', 'JOG', 'SAVE'):
+            raise gcmd.error('Use the configured camera workflow or discard')
         elif action == 'RAISE':
             # No XY travel, tool change or downward movement.
             if p[2] < self.safe:
@@ -175,6 +344,17 @@ class AxiscopeIDEX:
             d = gcmd.get_float('D')
             if axis not in ('x', 'y', 'z') or not math.isfinite(d) or not 0 < abs(d) <= 10:
                 raise gcmd.error('Choose one axis and a jog up to 10 mm')
+            if self.automatic:
+                if (self.phase != 'xy%d' % t or axis == 'z' or abs(d) > 1.
+                        or abs(p[2]-self.stations['camera'][2]) > .001):
+                    raise gcmd.error('Use fine XY steps at camera height')
+                point = list(p)
+                i = 'xy'.index(axis)
+                point[i] += d
+                self.check_targets(gcmd, [point])
+                origin = self.xy[0] if t else self.stations['camera']
+                if abs(point[i] - origin[i]) > (5. if t else .6):
+                    raise gcmd.error('Jog outside camera alignment window')
             if axis != 'z' and p[2] < self.safe - 0.001 and abs(d) > 1:
                 raise gcmd.error('Raise to recorded clearance for large XY moves')
             if axis == 'z' and d < -1 and p[2]+d < self.safe - 0.001:
@@ -211,26 +391,14 @@ class AxiscopeIDEX:
             if p[2] >= self.safe:
                 raise gcmd.error('Start below clearance, just above the switch')
             self.probe(gcmd, p)
-            self.phase = 'xy1' if not t else 'review'
             if t:
-                delta = [self.xy[1][i]-self.xy[0][i] for i in (0, 1)]
-                delta.append(self.contacts[1][2]-self.contacts[0][2])
-                if not self.valid(delta):
-                    self.clear()
-                    raise gcmd.error('Offsets exceed XY +/-5 or Z +/-1 mm')
-                self.result = [round(v, 5) for v in delta]
-                gcmd.respond_info('Proposed T1 offsets XYZ (mm): %s' % self.result)
+                self.finish(gcmd)
+            else:
+                self.phase = 'xy1'
         elif action == 'SAVE' and self.phase == 'review':
-            if t or p[2] < self.safe - 0.001 or self.pressed():
-                raise gcmd.error('Raise to clearance and select T0 before saving')
             if gcmd.get_int('CONFIRM', 0) != 1:
                 raise gcmd.error('Review offsets and use CONFIRM=1')
-            cfg = self.lookup('configfile')
-            if cfg.get_status(self.clock())['save_config_pending']:
-                raise gcmd.error('Other SAVE_CONFIG changes pending. Resolve them first')
-            for a, value in zip('xyz', self.result):
-                cfg.set('axiscope_idex', 'left_' + a, '%.5f' % value)
-            self.gcode.run_script_from_command('SAVE_CONFIG')
+            self.save(gcmd)
         else:
             raise gcmd.error('Invalid step for T%d in %s' % (t, self.phase))
         gcmd.respond_info('Axiscope: %s' % self.phase)

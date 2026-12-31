@@ -1,6 +1,6 @@
 # FlashForge Creator Pro 2 · Axiscope IDEX
 
-This mode is for the [FFCP2 macros](https://github.com/maevebaksa/ffcp2config) with T0 on the right and T1 on the left. The CXC V2 camera provides a crosshair. You center each nozzle and position it over the switch. Klipper measures Z with the switch and calculates all three corrections. The stock Z homing endstop stays in place. No SexBall, toolchanger plugin, extra service, firmware flash or port 3000.
+This mode is for the [FFCP2 macros](https://github.com/maevebaksa/ffcp2config) with T0 on the right and T1 on the left. The CXC V2 camera provides a crosshair. Configure automatic travel and fine center each nozzle using the live camera. Manual travel remains available. Klipper measures Z with the switch and calculates all three corrections. The stock Z homing endstop stays in place. No SexBall, toolchanger plugin, extra service, firmware flash or port 3000.
 
 ## Install
 
@@ -21,7 +21,7 @@ python3 install-ffcp2.py && sudo systemctl restart klipper
 
 ### Mainsail Tool calibration
 
-With [Filament Sync 2.0.5 or newer](https://github.com/maevebaksa/Klipper-Filament-Sync#axiscope-calibration-through-octoeverywhere), open **Tool calibration** in the regular Mainsail sidebar. If you already installed this FFCP2 backend, you only need to update the Mainsail frontend. Hard-refresh the browser after the update. Mainsail selects the FFCP2 workflow for `[axiscope_idex]` and the SexBall workflow for `[axiscope]`. Only one backend should be configured per printer.
+With [Filament Sync 2.0.6 or newer](https://github.com/maevebaksa/Klipper-Filament-Sync#axiscope-calibration-through-octoeverywhere), open **Tool calibration** in the regular Mainsail sidebar. For configured travel, update both the backend and Mainsail. Hard-refresh the browser after the update. Mainsail selects the FFCP2 workflow for `[axiscope_idex]` and the SexBall workflow for `[axiscope]`. Only one backend should be configured per printer.
 
 Add your CXC as an enabled camera under **Settings → Webcams** and select it before recording clearance. Use the same Mainsail address through OctoEverywhere and a relative camera stream URL. The controls and commands use the existing Moonraker connection. Keep the Axiscope checkout in place for Klipper.
 
@@ -52,7 +52,50 @@ max_fps: 15
 
 Run `sudo systemctl restart crowsnest` and verify the live image. The installer leaves Crowsnest unchanged.
 
-## First calibration
+## Configured travel, XY first and automatic Z
+
+On an existing FFCP2 with the custom Mainsail 2.20 frontend, run this as the printer user with Klipper ready, the printer idle and heaters off.
+
+```bash
+cd ~/axiscope-ffcp2 && git pull --ff-only &&
+python3 update-ffcp2.py && sudo systemctl restart klipper
+```
+
+The updater checks the local Moonraker state, verifies the frontend archive against the release checksum, backs up the web directory before upgrading, preserves config.json and adds a commented template to an existing cxc.cfg. It leaves a current or newer custom 2.20 frontend in place. The separate Filament Sync daemon needs no change. Refresh Mainsail after the update.
+
+### Measure the fixture once
+
+1. Home with the CXC removed. Select T0 (right), use independent mode and clear any bed mesh. Keep both nozzles clean and cold. Raise Z before fitting the CXC in a repeatable mount reachable by both tools. Check the clearance of both nozzles over the device, cables and parking paths.
+2. Use the Mainsail motion controls and small steps. **Jogging and camera approach do not stop on switch contact.** At each point use `AXISCOPE_IDEX ACTION=POSITION` in the console to read raw T0 coordinates. Record safe travel Z, then the camera center at a noncontact focus height safe for **both** nozzles, then the center of the switch with a small visible gap. Raise to clearance before any cross travel. Use `CXC_STATUS` to check the switch is open.
+3. In `~/printer_data/config/cxc.cfg` find the existing `[axiscope_idex]` section. Replace the commented fields below with measured numbers in mm and uncomment them together. Do not copy placeholders into an active config.
+
+```ini
+# camera_x: <T0 at crosshair>
+# camera_y: <T0 at crosshair>
+# camera_z: <noncontact focus height>
+# switch_x: <T0 centered on button>
+# switch_y: <T0 centered on button>
+# switch_z: <open height just above button>
+# safe_z: <clearance for travel and parking>
+# auto_save: True
+```
+
+- Both switch trigger positions must lie from `switch_z - max_travel` up to but below `switch_z`. The default window is 0.8 mm. This is a raw Z window for both tools. The first descent probes slowly from clearance with the switch armed. A trigger above the window aborts. The second tap starts at switch_z. Never use a measured pressed position as switch_z.
+- safe_z must be at least 1 mm above camera_z and switch_z. The actual fixture and cables may require more clearance. Both X targets must fit the shared range including the carriage safe distance. Corrected targets are checked again before probing.
+- Omit the coordinates and leave auto_save off for the original manual workflow. Set all seven and use `auto_save: False` to review before saving. Leave left_x, left_y and left_z out of cxc.cfg. They belong to Klipper's SAVE_CONFIG block.
+
+### Run
+
+Remove the CXC before restarting and homing. Home XYZ, select T0, raise to at least safe_z and reinstall the CXC at the measured position. Confirm all paths are clear. Open **Tool calibration → Use configured positions**. Check the displayed coordinates and save mode.
+
+1. Read the switch open, pressed by hand and open again. A status read never initiates motion. Clear your hands and choose **Move T0 to camera**.
+2. Fine center T0 on the crosshair with XY jogs. **Capture T0 and move T1** raises to clearance, parks T0 and places T1 at the same focus Z using its existing XY correction as a starting point. T0 must be within 0.6 mm per axis of the configured camera. Remeasure the fixture if it has shifted.
+3. Fine center T1. **Capture T1 and probe both** confirms the two XY measurements and starts the rest of the sequence. Klipper raises and parks between tools, probes T0 twice, then probes T1 twice using the newly measured XY delta at the same switch. No browser motion loop is involved. Closing the page does not stop Klipper. Stay with the machine.
+4. After the final lift and return to T0, auto_save writes all three valid offsets and restarts Klipper. With auto_save off, review and save manually. Remove the CXC before rehoming. Check the resulting T1 offsets and verify first layers with both nozzles.
+
+A missed or early trigger, failure to release, tap mismatch over 0.03 mm, invalid offset or pending config change prevents automatic saving. Inspect the carriage and switch before moving after a failure. Never resume an interrupted calibration from a guessed position. Discard and repeat. For Pi MCU probes, allow for [multi-MCU stopping distance](https://www.klipper3d.org/Multi_MCU_Homing.html).
+
+## Manual calibration with no positions configured
 
 1. With the device off the bed, home XYZ as usual and leave T0 active. Disable COPY, MIRROR, wipe-on-activation and any bed mesh. Use clean, cold nozzles. Verify both nozzles have clearance over the entire device, cable and path before placing it on the bed. Secure it within reach of both nozzles. Record that travel height on the page.
 2. Follow the switch test. Read it released, held by hand, then released. Expect open, TRIGGERED, open. You can also query it in the console with `CXC_STATUS`. Remove your hands before any moves. If the sequence fails, stop and check the wiring.

@@ -3,6 +3,7 @@
 import argparse
 import importlib.util
 import os
+import re
 from pathlib import Path
 import shutil
 import tempfile
@@ -70,6 +71,13 @@ def install(home, dry=False):
         old = reader.build_fileconfig(original, str(cxc))
         if old.has_section('axiscope_idex'):
             reader.proposed = original
+            if not re.search(r'(?im)^\s*#?\s*(camera_[xyz]|switch_[xyz]|safe_z|auto_save)\s*[:=]', original):
+                # Add setup hints only. Keep all live values and macros unchanged.
+                start = template.index('# Optional automatic travel')
+                hints = template[start:template.index('[output_pin')].rstrip()
+                reader.proposed = re.sub(r'(?im)^\[axiscope_idex\].*$',
+                                         lambda m: m.group()+'\n'+hints+'\n',
+                                         original, count=1)
         else:
             require(set(old.sections()) == {'gcode_button cxc_z', 'output_pin cxc_led',
                     'gcode_macro CXC_ON', 'gcode_macro CXC_OFF', 'gcode_macro CXC_STATUS'}
@@ -77,7 +85,6 @@ def install(home, dry=False):
                     and old.get('output_pin cxc_led', 'pin') == 'rpi:gpio17',
                     'Unexpected cxc.cfg. Back it up and reconcile with examples/ffcp2-cxc.cfg.')
             # Preserve custom LED settings and macros when retiring the button.
-            import re
             reader.proposed = template.split('[output_pin')[0] + ''.join(
                 block for block in re.split(r'(?m)(?=^\[)', original)
                 if block.startswith(('[output_pin ', '[gcode_macro CXC_ON]',
