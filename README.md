@@ -1,5 +1,7 @@
 # Axiscope
 
+**FlashForge Creator Pro 2 (native Klipper IDEX)** — use [the FFCP2 installer and guide](INSTALL-FFCP2.md) for manual camera XY and CXC V2 switch Z. No toolchanger, SexBall or port 3000 required. Skip the general installer below.
+
 Automatic SexBall XY/XYZ calibration with separate camera confirmation is documented in [INSTALL-SEXBALL.md](INSTALL-SEXBALL.md). Use that installer for this patch.
 
 Camera-assisted XY (and optional Z) tool alignment for multi-tool 3D printers running the [Klipper Tool Changer](https://github.com/viesturz/klipper-toolchanger) plugin. No manual math — align each tool over the crosshair and Axiscope calculates the offset for you.

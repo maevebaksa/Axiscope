@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Axiscope · FFCP2</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:20px;max-width:1130px;background:#0c131b;color:#e7f0f3;font:15px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header,.row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+h1{font-size:24px;margin:0}h2{font-size:16px;margin:0 0 10px}small,label,summary{color:#aabcc8}header{margin-bottom:16px}
+main{display:grid;grid-template-columns:1.35fr 1fr;gap:16px;align-items:start}
+section{background:#15212e;border:1px solid #2a3a4b;padding:16px;border-radius:14px;margin-bottom:12px}
+button,select,input{color:inherit;background:#24374a;border-radius:8px;border:1px solid #415265;padding:10px;font:inherit;min-height:44px}
+button{cursor:pointer;font-weight:600;flex:1;touch-action:manipulation}button:hover{border-color:#70d8c4}button:disabled{opacity:.4;cursor:default}
+#next{background:#70d8c4;color:#0f2325;border:0;width:100%;margin:10px 0}#stop{background:#9a3144;flex:none}
+#view{position:relative;overflow:hidden;background:#04080d;aspect-ratio:4/3;border-radius:8px;margin:10px 0}
+#video,svg{position:absolute;width:100%;height:100%;object-fit:contain;pointer-events:none}#camErr{position:absolute;top:8px;left:8px;color:#ffb6ab}
+#alert{color:#ffb6ab;overflow-wrap:anywhere}#alert:not(:empty){padding:10px 0}#phase,#active,strong{color:#70d8c4}
+#coords{font:16px monospace;padding:8px 0}#guide{min-height:3em;margin:6px 0}#steps{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0}
+details{margin-top:12px}summary{cursor:pointer}input[type=range]{vertical-align:middle;padding:0;width:95px}
+table{width:100%;text-align:right;font-size:14px}td:first-child,th:first-child{text-align:left}td{padding:6px 0}#data{font:13px/1.6 monospace;white-space:pre-wrap;color:#b5c8d8}
+@media(max-width:770px){body{padding:10px}main{display:block}section{padding:12px}h1{font-size:20px}}
+</style>
+<header><div><h1>Axiscope <small> / FFCP2</small></h1><span id="active">Connecting to Klipper…</span></div><button id="stop">Emergency stop</button></header>
+<div id="alert" role="alert"></div>
+<main>
+<div>
+<section>
+<div class="row"><h2>CXC V2</h2><select id="feed" aria-label="Camera"></select>
+<label>Zoom <input type="range" id="zoom" min="1" max="5" step=".1" value="1"></label></div>
+<div id="view">
+<img id="video" alt="">
+<svg viewBox="0 0 400 300" fill="none" stroke="#66ffcc" stroke-width="1">
+<path d="M0 150H194 M206 150H400 M200 0V144 M200 156V300"/>
+<circle cx="200" cy="150" r="18"/><circle cx="200" cy="150" r="42"/>
+</svg><span id="camErr"></span>
+</div>
+<div class="row"><button data-cmd="CXC_ON">Light on</button><button data-cmd="CXC_OFF">Light off</button><button id="reload">Reload video</button></div>
+</section>
+<section>
+<h2>T1 correction · mm</h2>
+<table><thead><tr><th>Left nozzle</th><th>X</th><th>Y</th><th>Z</th></tr></thead>
+<tbody><tr id="before"></tr><tr id="after"></tr></tbody></table>
+<div id="data"></div>
+</section>
+</div>
+<div>
+<section>
+<div class="row"><strong id="phase">Calibration</strong><small id="switch">Switch untested</small></div>
+<p id="guide">Home with the CXC off the bed, then select T0 in Mainsail.</p>
+<button id="next" disabled>Waiting for printer</button>
+<div class="row"><button data-cmd="CXC_STATUS">Read switch</button><button data-cmd="AXISCOPE_IDEX ACTION=DISCARD">Discard</button></div>
+</section>
+<section>
+<div class="row"><h2>Raw position · mm</h2><select id="step" aria-label="Step size"><option>0.01</option><option>0.05</option><option selected>0.1</option><option>1</option><option>10</option></select></div>
+<div id="coords">—</div><small id="safe"></small>
+<div id="steps"></div>
+<div class="row" style="margin-bottom:10px"><button id="raise" data-cmd="AXISCOPE_IDEX ACTION=RAISE">Raise to clearance</button></div>
+<div class="row"><button data-tool="0">T0 · Right</button><button data-tool="1">T1 · Left</button></div>
+<details><summary>Travel and switch precautions</summary>
+<p>Jog buttons are ordinary moves. They do not stop on contact. Only the probe button uses the CXC endstop. Watch both nozzles and raise Z to clearance before travel or parking.</p>
+<p>Keep the CXC fixed. Use the same camera and raw Z for both XY captures. Keep a hand near the printer stop. Remove the CXC before homing again.</p></details>
+</section>
+</div>
+</main>
+<script>
+'use strict'
+const $=id=>document.getElementById(id)
+let busy=false, state=null, nextCmd='', question='', online=false
+for(let i=1;i<=4;i++) $('feed').add(new Option('Camera '+i,i))
+$('feed').value=localStorage.getItem('axiscope-idex-cam')||'2'
+function camera(){
+ const n=$('feed').value
+ localStorage.setItem('axiscope-idex-cam',n)
+ $('camErr').textContent=''
+ $('video').src='/webcam'+(n==='1'?'':n)+'/?action=stream&t='+Date.now()
+}
+$('video').onerror=()=>$('camErr').textContent='Check Crowsnest and camera number'
+$('feed').onchange=$('reload').onclick=camera
+$('zoom').oninput=()=>$('video').style.transform='scale('+$('zoom').value+')'
+camera()
+const fmt=v=>Number(v).toFixed(3)
+const xyz=p=>p.slice(0,3).map((v,i)=>'XYZ'[i]+' '+fmt(v)).join('  ')
+function row(id,label,p){
+ $(id).replaceChildren(...[label,...(p?p.map(fmt):['—','—','—'])].map(v=>{
+  const el=document.createElement('td');el.textContent=v;return el
+ }))
+}
+function render(){
+ const a=state?.axiscope_idex, p=state?.toolhead?.position
+ const live=online&&!!a&&!busy
+ document.querySelectorAll('button:not(#stop):not(#reload)').forEach(b=>b.disabled=!live)
+ if(!a||!online){$('active').textContent='Klipper unavailable';return}
+ const t=a.tool, stage=a.phase, atHeight=p[2]>=a.clearance-.001
+ $('active').textContent=t<0?'Check carriage mode':t===0?'T0 · Right':'T1 · Left'
+ $('coords').textContent=xyz(p)
+ $('switch').textContent='Last read · '+(a.pressed===null?'unknown':a.pressed?'pressed':'open')
+ $('safe').textContent=a.clearance===null?'Clearance unset':'Travel clearance  Z '+fmt(a.clearance)
+ $('feed').disabled=stage!=='idle'
+ $('raise').disabled=!live||stage==='idle'||atHeight
+ row('before','Current',a.current);row('after','Proposed',a.result)
+ $('data').textContent=a.camera.map((v,i)=>'T'+i+' camera  '+xyz(v)+(a.contacts[i]?'\nT'+i+' contact '+xyz(a.contacts[i]):'')).join('\n')
+ let title,guide,label
+ nextCmd='';question=''
+ if(stage==='idle'){
+  title='1 / 7   Set clearance'
+  guide='Home XYZ with the CXC removed. Select T0 and raise Z in Mainsail. Secure the CXC only when both nozzles clear it across the entire bed.'
+  label='Record current Z as clearance'
+  if(t===0) nextCmd='BEGIN CLEAR=1'
+  question='Both nozzles clear the entire CXC throughout travel and parking at this height?'
+ }else if(stage==='test'){
+  title='2 / 7   Test switch'
+  guide=['Leave the switch released and read it.','Hold the CXC switch down by hand while reading it.','Release the switch and read it again.'][a.test]
+  label='Read switch · '+(a.test+1)+'/3';nextCmd='CXC_STATUS'
+ }else if(stage==='review'){
+  title='7 / 7   Review offsets'
+  guide='Raise to clearance and select T0. Verify the proposed T1 corrections. Saving restarts Klipper. Remove the CXC before homing.'
+  label='Save offsets and restart'
+  if(t===0&&atHeight) nextCmd='SAVE CONFIRM=1'
+  question='Save T1 offsets '+xyz(a.result)+' mm and restart Klipper?'
+ }else{
+  const expected=Number(stage.slice(-1)), z=stage.startsWith('z')
+  title=(3+2*expected+Number(z))+' / 7   T'+expected+(z?' · Z switch':' · Camera XY')
+  guide=t!==expected?'Raise Z to clearance, then select T'+expected+'.':
+   z?'Raise to clearance before travel. Center over the switch, then approach to a small visible gap within '+a.max_travel+' mm of triggering. Keep hands clear.':
+   'Travel at clearance, then focus without touching. Jog the nozzle onto the crosshair.'+(expected?' Use raw Z '+fmt(a.camera[0][2])+'.':'')
+  label=z?'Probe T'+expected+' twice':'Capture T'+expected+' XY'
+  if(t===expected) nextCmd=z?'PROBE T='+t+' CENTERED=1':'CAPTURE'
+  if(z) question='Nozzle centered over the Z switch? Two downward probes, each limited to '+a.max_travel+' mm. Check both carriages.'
+ }
+ $('phase').textContent=title;$('guide').textContent=guide;$('next').textContent=busy?'Working…':label
+ $('next').disabled=!live||!nextCmd
+ document.querySelectorAll('[data-tool]').forEach(b=>b.disabled=!live||stage==='idle'||!atHeight||Number(b.dataset.tool)===t)
+ document.querySelectorAll('#steps button').forEach(b=>b.disabled=!live||stage==='idle')
+}
+async function api(path,body){
+ const r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'})
+ const data=await r.json()
+ if(!r.ok||data.error)throw Error(data.error?.message||r.statusText)
+ return data.result
+}
+let version=0, refreshing=false
+async function refresh(){
+ const stamp=++version
+ try{
+  const data=await api('/printer/objects/query?axiscope_idex&toolhead')
+  if(stamp!==version)return
+  if(!data.status.axiscope_idex)throw Error('Missing [axiscope_idex]. Check Klipper and restart.')
+  if(!online)$('alert').textContent=''
+  state=data.status;online=true
+ }catch(e){if(stamp!==version)return;online=false;$('alert').textContent=e.message}
+ render()
+}
+async function send(script,warning){
+ if(!online||busy||!script||(warning&&!confirm(warning)))return
+ busy=true;version++;$('alert').textContent='';render()
+ try{await api('/printer/gcode/script',{script})}
+ catch(e){$('alert').textContent=e.message}
+ finally{await refresh();busy=false;render()}
+}
+$('next').onclick=()=>send(nextCmd==='CXC_STATUS'?nextCmd:'AXISCOPE_IDEX ACTION='+nextCmd,question)
+$('stop').onclick=()=>api('/printer/emergency_stop',{}).catch(e=>$('alert').textContent=e.message)
+document.querySelectorAll('[data-cmd]').forEach(b=>b.onclick=()=>send(b.dataset.cmd))
+document.querySelectorAll('[data-tool]').forEach(b=>b.onclick=()=>send('AXISCOPE_IDEX ACTION=SELECT T='+b.dataset.tool,'Park the current carriage and select T'+b.dataset.tool+'?'))
+for(const k of ['X−','Y+','Z+','X+','Y−','Z−']){
+ const b=document.createElement('button');b.textContent=k
+ b.onclick=()=>send('AXISCOPE_IDEX ACTION=JOG AXIS='+k[0]+' D='+(k[1]==='+'?1:-1)*Number($('step').value))
+ $('steps').append(b)
+}
+render();refresh()
+setInterval(async()=>{
+ if(busy||refreshing||document.hidden)return
+ refreshing=true
+ try{await refresh()}finally{refreshing=false}
+},1200)
+</script>
+</html>
