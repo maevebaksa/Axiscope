@@ -23,7 +23,7 @@ const mock = async(path,opt)=>{
     if(path==='/printer/gcode/script'){
         const cmd=JSON.parse(opt.body).script
         commands.push(cmd)
-        if(cmd.includes('BEGIN'))Object.assign(a,{phase:'test',clearance:60,automatic:cmd.includes('AUTO=1')})
+        if(cmd.includes('BEGIN'))Object.assign(a,{phase:'test',clearance:a.stations?.safe_z||60,automatic:cmd.includes('AUTO=1')})
         if(cmd.includes('ACTION=CAMERA')){a.phase='xy0';state.toolhead.position[2]=38}
         if(cmd.includes('ALIGN T=0')){a.tool=1;a.phase='xy1'}
         if(cmd.includes('ALIGN T=1')){a.tool=0;a.phase='idle';a.automatic=false;state.toolhead.position[2]=60}
@@ -58,8 +58,9 @@ async function run(){
         'AXISCOPE_IDEX ACTION=SELECT T=1','AXISCOPE_IDEX ACTION=CAPTURE',
         'AXISCOPE_IDEX ACTION=PROBE T=1 CENTERED=1','AXISCOPE_IDEX ACTION=SELECT T=0',
         'AXISCOPE_IDEX ACTION=SAVE CONFIRM=1'])
-    Object.assign(a,{phase:'idle',test:0,stations:{safe_z:60,camera:[100,80,38],switch:[120,80,40],auto_save:true}})
+    Object.assign(a,{phase:'idle',test:0,stations:{safe_z:38,camera:[100,80,38],switch:[120,80,40],auto_save:true}})
     vm.runInNewContext('render()',ctx)
+    a.clearance=38
     commands.length=0
     for(let i=0;i<6;i++)await click(elements.next)
     assert.equal(tools[0].disabled,true)

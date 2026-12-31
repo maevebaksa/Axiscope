@@ -131,7 +131,7 @@ function render(){
   title=expected===null?'Probing both nozzles':'Center T'+expected+' on crosshair'
   guide='Fine XY jogs only. Keep hands clear during travel. After raising Z, discard and restart.'
   label=expected===null?'Working…':expected?'Capture T1 and probe both':'Capture T0 and move T1'
-  if(t===expected&&!atHeight)nextCmd='ALIGN T='+t
+  if(t===expected&&Math.abs(p[2]-a.stations.camera[2])<=.001)nextCmd='ALIGN T='+t
   question=t===0?'Capture T0, park it and move T1 to camera?':
    'Capture T1, probe both nozzles twice and return to T0? '+
    (a.stations.auto_save?'Valid offsets will save automatically and restart Klipper.':'Review offsets before saving.')
@@ -155,7 +155,7 @@ function render(){
  $('next').disabled=!live||!nextCmd
  document.querySelectorAll('[data-tool]').forEach(b=>b.disabled=!live||a.automatic||stage==='idle'||!atHeight||Number(b.dataset.tool)===t)
  document.querySelectorAll('#steps button').forEach(b=>b.disabled=!live||stage==='idle'||
-  (!!a.automatic&&(stage!=='xy'+t||atHeight||b.textContent.startsWith('Z'))))
+  (!!a.automatic&&(stage!=='xy'+t||Math.abs(p[2]-a.stations.camera[2])>.001||b.textContent.startsWith('Z'))))
 }
 async function api(path,body){
  const r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'})

@@ -25,8 +25,8 @@ class Command(dict):
     error = ValueError
     def get_int(self, name, default=None, **kw):
         return int(self.get(name, default))
-    def get_float(self, name):
-        return float(self[name])
+    def get_float(self, name, default=None, **kw):
+        return float(self.get(name, default))
     def respond_info(self, msg):
         pass
 
@@ -228,14 +228,14 @@ class TestFFCP2(TestCase):
         self.trace = []
         def move(dest, speed):
             if dest[0] is not None or dest[1] is not None:
-                if self.pos[2] < 45.:
+                if self.pos[2] < self.a.safe:
                     self.assertIn(self.a.phase, ('xy0', 'xy1'))
             for i, v in enumerate(dest):
                 if v is not None:
                     self.pos[i] = v
             self.trace.append(('move', self.tool, *self.pos[:3]))
         def script(cmd):
-            self.assertGreaterEqual(self.pos[2], 45.)
+            self.assertGreaterEqual(self.pos[2], self.a.safe)
             if cmd == 'SAVE_CONFIG':
                 self.assertEqual(self.tool, 0)
             else:
@@ -252,6 +252,12 @@ class TestFFCP2(TestCase):
             self.trace.append(('probe', self.tool, *self.pos[:3]))
             self.pos[2] = next(self.hits)
             return self.pos[:]
+        def fast(target):
+            self.assertEqual(target[:2], self.pos[:2])
+            self.trace.append(('approach', self.tool, self.pos[2], target[2]))
+            self.pos[2] = target[2]
+            return self.pos[:]
+        self.a.approach_move = Mock(side_effect=fast)
         self.head.manual_move.side_effect = move
         self.gcode.run_script_from_command.side_effect = script
         self.objects['homing'].probing_move.side_effect = probe
@@ -283,8 +289,8 @@ class TestFFCP2(TestCase):
         self.cmd('ALIGN', T=1)
         self.assertEqual(self.a.result, [.25, -.4, .12])
         self.assertEqual([row for row in self.trace if row[0]=='probe'], [
-            ('probe', 0, 120., 80., 45.), ('probe', 0, 120., 80., 40.),
-            ('probe', 1, 120.25, 79.6, 45.), ('probe', 1, 120.25, 79.6, 40.)])
+            ('probe', 0, 120., 80., 44.), ('probe', 0, 120., 80., 40.),
+            ('probe', 1, 120.25, 79.6, 44.), ('probe', 1, 120.25, 79.6, 40.)])
         self.assertEqual([c.args[0] for c in self.gcode.run_script_from_command.call_args_list],
                          ['T1', 'T0', 'T1', 'T0', 'SAVE_CONFIG'])
         self.assertEqual([c.args[2] for c in self.cfg.set.call_args_list],
@@ -376,6 +382,103 @@ class TestFFCP2(TestCase):
             self.cmd('ALIGN', T=1)
         self.objects['homing'].probing_move.assert_not_called()
         self.cfg.set.assert_not_called()
+
+    def test_shared_height_and_stepped_approach(self):
+        self.automatic(camera_z=38., safe_z=38., switch_z=20., camera_x=116.,
+                       camera_y=134., switch_x=89., switch_y=132.)
+        self.pos[2] = 38.
+        self.cmd('BEGIN', AUTO=1, CLEAR=1)
+        for self.button in (False, True, False):
+            self.a.query(Command())
+        self.cmd('CAMERA')
+        self.assertEqual(self.pos[:3], [116., 134., 38.])
+        self.cmd('ALIGN', T=0)
+        self.assertAlmostEqual(self.pos[2], 38.)
+        self.cmd('JOG', AXIS='X', D=.35)
+        self.cmd('JOG', AXIS='Y', D=.4)
+        taps = iter([19.7, 19.7, 19.5775, 19.5775])
+        def measure(pin, target, speed):
+            self.trace.append(('tap', self.tool, *(round(v, 6) for v in self.pos[:3])))
+            self.assertEqual(speed, .4)
+            self.assertEqual(target[2], 19.2)
+            self.pos[2] = next(taps)
+            return self.pos[:]
+        self.objects['homing'].probing_move.side_effect = measure
+        self.cmd('ALIGN', T=1)
+        self.assertEqual(self.a.result, [.45, .5, -.1225])
+        self.assertEqual(self.pos[2], 38.)
+        self.assertEqual(self.tool, 0)
+        self.assertEqual([v for v in self.trace if v[0]=='approach'],
+                         [('approach', 0, 38., 24.), ('approach', 1, 38., 24.)])
+        self.assertEqual([v for v in self.trace if v[0]=='tap'],
+                         [('tap', 0, 89., 132., 24.), ('tap', 0, 89., 132., 20.),
+                          ('tap', 1, 89.45, 132.5, 24.), ('tap', 1, 89.45, 132.5, 20.)])
+
+    def test_early_fast_stop(self):
+        self.automatic()
+        self.auto_xy()
+        self.a.approach_move.side_effect = lambda target: [120., 80., 44.8, 0.]
+        with self.assertRaises(ValueError):
+            self.cmd('ALIGN', T=1)
+        self.assertEqual(self.a.phase, 'idle')
+        self.objects['homing'].probing_move.assert_not_called()
+        self.cfg.set.assert_not_called()
+
+    def test_no_fast_stage_inside_slow_zone(self):
+        self.automatic()
+        self.pos[2] = 43.
+        self.a.approach(Command(), 40.)
+        self.a.approach_move.assert_not_called()
+
+    def setup_level(self):
+        self.a.level_points = [dict(id=1,name='Virtual Center',x=112.,y=80.),
+                               dict(id=2,name='Center Front',x=112.,y=8.),
+                               dict(id=3,name='Left Back',x=52.,y=143.),
+                               dict(id=4,name='Right Back',x=162.,y=143.)]
+        self.objects['bed_screws'] = NS(get_status=lambda _: dict(is_active=False))
+        self.pos[2] = .2
+        self.moves = []
+        def move(dest, speed):
+            if dest[0] is not None:
+                self.assertGreaterEqual(self.pos[2], 5.)
+            for i, v in enumerate(dest):
+                if v is not None:
+                    self.pos[i] = v
+            self.moves.append(self.pos[:3])
+        self.head.manual_move.side_effect = move
+
+    def test_screw_positions_and_lift(self):
+        self.setup_level()
+        for point in self.a.level_points:
+            self.a.level(Command(POINT=point['id'], CLEAR=1, Z=.2))
+            self.assertEqual(self.pos[:3], [point['x'], point['y'], .2])
+        self.a.level(Command(POINT=0))
+        self.assertEqual(self.pos, [162., 143., 5., 0.])
+        self.assertEqual(len(self.moves), 13)
+        self.gcode.run_script_from_command.assert_not_called()
+        self.objects['homing'].probing_move.assert_not_called()
+
+    def test_screw_interlocks(self):
+        self.setup_level()
+        for cmd in [Command(POINT=2), Command(POINT=2, CLEAR=1, Z=-1)]:
+            with self.assertRaises(ValueError):
+                self.a.level(cmd)
+        cmd = Command(POINT=3, CLEAR=1)
+        self.select(1)
+        with self.assertRaises(ValueError): self.a.level(cmd)
+        self.select(0)
+        self.axes = 'xy'
+        with self.assertRaises(ValueError): self.a.level(cmd)
+        self.axes = 'xyz'
+        self.state = 'printing'
+        with self.assertRaises(ValueError): self.a.level(cmd)
+        self.state = 'standby'
+        self.button = True
+        with self.assertRaises(ValueError): self.a.level(cmd)
+        self.button = False
+        self.begin()
+        with self.assertRaises(ValueError): self.a.level(cmd)
+        self.assertFalse(self.moves)
 
     def test_auto_config_reload(self):
         path = os.environ.get('KLIPPY_DIR')

@@ -16,7 +16,23 @@ class AxiscopeIDEX:
         self.speed = config.getfloat('speed', 0.4, above=0., maxval=1.)
         if not all(math.isfinite(v) for v in (self.speed, self.depth)):
             raise config.error('CXC speed and travel must be finite')
+        self.approach_speed = config.getfloat('approach_speed', 4., above=0., maxval=5.)
+        self.slow_distance = config.getfloat('slow_distance', 4., minval=2., maxval=20.)
+        if not all(math.isfinite(v) for v in (self.approach_speed, self.slow_distance)):
+            raise config.error('Invalid CXC approach settings')
         self.stations = self.read_stations(config)
+        self.level_points = []
+        self.level_clearance = 5.
+        if config.has_section('bed_screws'):
+            screws = config.getsection('bed_screws')
+            self.level_clearance = max(5., screws.getfloat('horizontal_move_z', 5.))
+            for n in range(1, 100):
+                key = 'screw%d' % n
+                if screws.get(key, None) is None:
+                    break
+                x, y = screws.getfloatlist(key, count=2)
+                name = screws.get(key + '_name', 'Screw %d' % n)
+                self.level_points.append(dict(id=n, x=x, y=y, name=name))
         self.saved = [config.getfloat('left_' + a, None) for a in 'xyz']
         if any(v is not None for v in self.saved) and not self.valid(self.saved):
             raise config.error('Invalid saved FFCP2 offsets')
@@ -28,6 +44,9 @@ class AxiscopeIDEX:
             self.printer.register_event_handler(event, self.clear)
         self.gcode.register_command('AXISCOPE_IDEX', self.command,
                                     desc='FFCP2 camera + CXC Z calibration')
+        if self.level_points:
+            self.gcode.register_command('FFCP2_LEVEL', self.level,
+                                        desc='Position T0 above a bed screw or lift clear')
         self.gcode.register_command('CXC_STATUS', self.query,
                                     desc='Read the CXC V2 Z switch')
 
@@ -45,9 +64,9 @@ class AxiscopeIDEX:
         if any(v is None or not math.isfinite(v) for v in coords):
             raise config.error('Set all finite CXC coordinates: ' + names)
         cx, cy, cz, sx, sy, sz, safe = coords
-        if min(cz, sz - self.depth) <= 0 or safe < max(cz, sz) + 1.:
+        if min(cz, sz - self.depth) <= 0 or safe < max(cz, sz + 1.):
             raise config.error('Keep camera and probe above Z0 and safe_z at '
-                               'least 1 mm above camera_z and switch_z')
+                               'or above camera_z and 1 mm above switch_z')
         if math.hypot(sx-cx, sy-cy) < 1.:
             raise config.error('The camera and CXC switch need distinct positions')
         # FFCP2 parks T0 at the right endstop and T1 at the left.
@@ -107,6 +126,8 @@ class AxiscopeIDEX:
     def get_status(self, eventtime):
         return dict(phase=self.phase, tool=self.tool(eventtime),
                     stations=self.stations, automatic=self.automatic,
+                    approach_speed=self.approach_speed, slow_distance=self.slow_distance,
+                    level_points=self.level_points,
                     clearance=self.safe, test=self.test, pressed=self.last,
                     camera=list(self.xy), contacts=list(self.contacts),
                     result=self.result, max_travel=self.depth,
@@ -146,6 +167,71 @@ class AxiscopeIDEX:
             raise gcmd.error('Clear bed mesh first')
         return self.tool(now), self.head.get_position()[:3]
 
+    def level(self, gcmd):
+        # Use Klipper's existing points and raw bed coordinates. This is a
+        # positioning command, never a probe and never an implicit home.
+        if self.phase != 'idle':
+            raise gcmd.error('Finish or discard Axiscope calibration first')
+        t, p = self.guard(gcmd)
+        if t != 0:
+            raise gcmd.error('Select T0 for bed leveling')
+        if self.lookup('bed_screws').get_status(self.clock()).get('is_active'):
+            raise gcmd.error('Finish BED_SCREWS_ADJUST before individual moves')
+        index = gcmd.get_int('POINT', minval=0, maxval=len(self.level_points))
+        status = self.head.get_status(self.clock())
+        lo, hi = status['axis_minimum'], status['axis_maximum']
+        if not lo[2] <= self.level_clearance <= hi[2]:
+            raise gcmd.error('Invalid bed leveling travel height')
+        if index:
+            if gcmd.get_int('CLEAR', 0) != 1 or self.pressed():
+                raise gcmd.error('Remove the CXC and confirm the bed is clear with CLEAR=1')
+            point = self.level_points[index-1]
+            x, y = point['x'], point['y']
+            z = gcmd.get_float('Z', 1., minval=.1, maxval=1.)
+            if not (lo[0] <= x <= hi[0] and lo[1] <= y <= hi[1]
+                    and lo[2] <= z <= hi[2] and .1 <= z <= 1.):
+                raise gcmd.error('Invalid bed screw target')
+        if p[2] < self.level_clearance:
+            self.head.manual_move([None, None, self.level_clearance], 4.)
+            self.head.wait_moves()
+        if not index:
+            return
+        if self.head.get_position()[2] < self.level_clearance - .001:
+            raise gcmd.error('Check leveling clearance')
+        self.head.manual_move([x, y, None], 25.)
+        self.head.wait_moves()
+        tool, here = self.guard(gcmd)
+        if (tool or self.pressed() or abs(here[0]-x) > .001 or abs(here[1]-y) > .001):
+            raise gcmd.error('Check bed screw position')
+        self.head.manual_move([None, None, z], 2.)
+        self.head.wait_moves()
+        gcmd.respond_info('%s at Z%.3f mm' % (point['name'], z))
+
+    def approach_move(self, target):
+        from .homing import HomingMove
+        move = HomingMove(self.printer, [(self.switch, 'probe')])
+        # No hit is expected during the fast stage. Keep the endstop active
+        # and propagate communications, shutdown and motion errors.
+        return move.homing_move(target, self.approach_speed, probe_pos=True,
+                                check_triggered=False)
+
+    def approach(self, gcmd, open_z):
+        target = self.head.get_position()
+        transition = open_z + self.slow_distance
+        if target[2] <= transition + .01:
+            return
+        if self.pressed():
+            raise gcmd.error('CXC pressed before fast approach')
+        target[2] = transition
+        hit = self.approach_move(list(target))
+        self.head.wait_moves()
+        # Allow step rounding only. Fail on a short move even if the switch
+        # has already bounced open. Never treat an early hit as a sample.
+        if (not abs(hit[2]-transition) <= .01 or
+                not abs(self.head.get_position()[2]-transition) <= .01
+                or self.pressed()):
+            raise gcmd.error('Early CXC trigger or incomplete fast approach')
+
     def probe(self, gcmd, p):
         # Return to the same start Z between taps. Never change XY or switch
         # carriage here. Use trigger coordinates, not multi-MCU halt position.
@@ -162,6 +248,8 @@ class AxiscopeIDEX:
                     raise gcmd.error('Recenter T1 over the same CXC switch location')
         readings = []
         try:
+            if self.automatic:
+                self.approach(gcmd, p[2])
             for _ in range(2):
                 if self.pressed():
                     raise gcmd.error('CXC already triggered. Check clearance and wiring')
@@ -194,6 +282,9 @@ class AxiscopeIDEX:
             raise gcmd.error('CXC clearance or probe depth outside Z travel')
 
     def check_auto(self, gcmd):
+        screws = self.lookup('bed_screws', None)
+        if screws and screws.get_status(self.clock()).get('is_active'):
+            raise gcmd.error('Finish BED_SCREWS_ADJUST first')
         if self.macro.variables.get('wipe_on_activate'):
             raise gcmd.error('Disable wipe_on_activate before calibration')
         if self.stations['auto_save']:
@@ -231,8 +322,9 @@ class AxiscopeIDEX:
             for i, a in enumerate('xy'):
                 point[i] = self.xy[0][i] + self.macro.variables['left_nozzle_adjust_' + a]
         self.travel(gcmd, t, point)
-        self.head.manual_move([None, None, point[2]], 2.)
-        self.head.wait_moves()
+        if abs(self.head.get_position()[2] - point[2]) > .001:
+            self.head.manual_move([None, None, point[2]], 2.)
+            self.head.wait_moves()
         self.phase = 'xy%d' % t
 
     def align(self, gcmd, t, p):

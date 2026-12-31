@@ -12,7 +12,7 @@ from urllib.request import urlopen
 import zipfile
 
 ROOT = Path(__file__).resolve().parent
-RELEASE = 'v2.20.0+fs.2.0.6'
+RELEASE = 'v2.20.0+fs.2.0.7'
 URL = ('https://github.com/maevebaksa/Klipper-Filament-Sync/releases/download/'
        + RELEASE.replace('+', '%2B') + '/')
 
@@ -46,7 +46,7 @@ def upgrade(home):
     install = ['python3', str(ROOT / 'install-ffcp2.py')]
     check_idle()
     subprocess.run(install + ['--dry-run'], check=True)
-    if tuple(map(int, match.groups())) < (2, 0, 6):
+    if tuple(map(int, match.groups())) < (2, 0, 7):
         with tempfile.TemporaryDirectory() as tmp:
             archive, sums = Path(tmp) / '00-mainsail.zip', Path(tmp) / 'SHA256SUMS'
             print('Downloading', RELEASE, flush=True)

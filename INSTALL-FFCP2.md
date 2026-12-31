@@ -21,7 +21,7 @@ python3 install-ffcp2.py && sudo systemctl restart klipper
 
 ### Mainsail Tool calibration
 
-With [Filament Sync 2.0.6 or newer](https://github.com/maevebaksa/Klipper-Filament-Sync#axiscope-calibration-through-octoeverywhere), open **Tool calibration** in the regular Mainsail sidebar. For configured travel, update both the backend and Mainsail. Hard-refresh the browser after the update. Mainsail selects the FFCP2 workflow for `[axiscope_idex]` and the SexBall workflow for `[axiscope]`. Only one backend should be configured per printer.
+With [Filament Sync 2.0.7 or newer](https://github.com/maevebaksa/Klipper-Filament-Sync#axiscope-calibration-through-octoeverywhere), open **Tool calibration** in the regular Mainsail sidebar. For configured travel, update both the backend and Mainsail. Hard-refresh the browser after the update. Mainsail selects the FFCP2 workflow for `[axiscope_idex]` and the SexBall workflow for `[axiscope]`. Only one backend should be configured per printer.
 
 Add your CXC as an enabled camera under **Settings → Webcams** and select it before recording clearance. Use the same Mainsail address through OctoEverywhere and a relative camera stream URL. The controls and commands use the existing Moonraker connection. Keep the Axiscope checkout in place for Klipper.
 
@@ -80,8 +80,8 @@ The updater checks the local Moonraker state, verifies the frontend archive agai
 # auto_save: True
 ```
 
-- Both switch trigger positions must lie from `switch_z - max_travel` up to but below `switch_z`. The default window is 0.8 mm. This is a raw Z window for both tools. The first descent probes slowly from clearance with the switch armed. A trigger above the window aborts. The second tap starts at switch_z. Never use a measured pressed position as switch_z.
-- safe_z must be at least 1 mm above camera_z and switch_z. The actual fixture and cables may require more clearance. Both X targets must fit the shared range including the carriage safe distance. Corrected targets are checked again before probing.
+- Both switch trigger positions must lie from `switch_z - max_travel` up to but below `switch_z`. The default window is 0.8 mm. This is a raw Z window for both tools. Both stages monitor the switch. The first descent uses `approach_speed: 4.0` mm/s down to `switch_z + slow_distance` (default 4 mm above switch_z), then `speed: 0.4` mm/s through the measurement window. The second tap uses only the slow speed. A trigger above the window aborts. The second tap starts at switch_z. Never use a measured pressed position as switch_z.
+- safe_z may equal camera_z when that height clears both parking paths. It must still be at least 1 mm above switch_z. The actual fixture and cables may require more clearance. Both X targets must fit the shared range including the carriage safe distance. Corrected targets are checked again before probing.
 - Omit the coordinates and leave auto_save off for the original manual workflow. Set all seven and use `auto_save: False` to review before saving. Leave left_x, left_y and left_z out of cxc.cfg. They belong to Klipper's SAVE_CONFIG block.
 
 ### Run
@@ -94,6 +94,21 @@ Remove the CXC before restarting and homing. Home XYZ, select T0, raise to at le
 4. After the final lift and return to T0, auto_save writes all three valid offsets and restarts Klipper. With auto_save off, review and save manually. Remove the CXC before rehoming. Check the resulting T1 offsets and verify first layers with both nozzles.
 
 A missed or early trigger, failure to release, tap mismatch over 0.03 mm, invalid offset or pending config change prevents automatic saving. Inspect the carriage and switch before moving after a failure. Never resume an interrupted calibration from a guessed position. Discard and repeat. For Pi MCU probes, allow for [multi-MCU stopping distance](https://www.klipper3d.org/Multi_MCU_Homing.html).
+
+## Move to individual bed screws
+
+Remove the CXC and clear the bed before homing XYZ. Use independent T0, with
+mesh compensation off and no calibration or print in progress. From the idle
+**Tool calibration** page, choose **Bed leveling · T0**. Start at 1 mm and
+verify the actual clearance before selecting a smaller raw Z (0.2 or 0.1 mm).
+The tool rises to at least 5 mm before XY travel, then lowers without probing.
+Adjust the screws by hand. The virtual center is a reference. Use **Lift clear**
+when done. Individual moves do not start Klipper's BED_SCREWS_ADJUST session.
+
+The console equivalent is `FFCP2_LEVEL POINT=2 CLEAR=1 Z=1`. The point number
+comes from [bed_screws] in the printer config. The FFCP2 defaults are 1 for
+virtual center, 2 for center front, 3 for left back, and 4 for right back.
+`FFCP2_LEVEL POINT=0` lifts without moving XY or lowering the nozzle.
 
 ## Manual calibration with no positions configured
 
